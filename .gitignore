@@ -1,0 +1,19 @@
+# IAI (project context files)
+iai_scratchpad/
+IAI.local.md
+
+# macOS
+.DS_Store
+*.swp
+*~
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Swift Package Manager
+.build/
+Packages/
+Package.resolved
