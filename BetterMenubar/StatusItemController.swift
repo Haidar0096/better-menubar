@@ -1,4 +1,5 @@
 import Cocoa
+import ServiceManagement
 
 @MainActor
 final class StatusItemController {
@@ -121,10 +122,32 @@ final class StatusItemController {
 
     private func showContextMenu() {
         let menu = NSMenu()
+
+        let launchAtLogin = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        launchAtLogin.target = self
+        launchAtLogin.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(launchAtLogin)
+
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit BetterMenubar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
+    }
+
+    @objc private func toggleLaunchAtLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled {
+                try SMAppService.mainApp.unregister()
+            } else {
+                try SMAppService.mainApp.register()
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Launch at Login"
+            alert.informativeText = "Failed to update login item: \(error.localizedDescription)"
+            alert.runModal()
+        }
     }
 
     // MARK: - Lifecycle
