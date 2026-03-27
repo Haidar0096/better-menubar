@@ -6,6 +6,7 @@ final class PopupPanel: NSPanel {
     private var keyMonitor: Any?
     private var spaceObserver: NSObjectProtocol?
     private var screenObserver: NSObjectProtocol?
+    private var isClosing = false
     var onClose: (() -> Void)?
 
     init() {
@@ -28,7 +29,7 @@ final class PopupPanel: NSPanel {
     }
 
     func show(with manager: MenuBarManager, on screen: NSScreen, anchorX: CGFloat, menuBarBottom: CGFloat) {
-        // Clean up any existing monitors from a previous show() to prevent leaks
+        isClosing = false
         removeMonitors()
 
         let hostingView = PopupHostingView(manager: manager)
@@ -63,7 +64,13 @@ final class PopupPanel: NSPanel {
         originX = max(screen.frame.minX + 4, min(originX, screen.frame.maxX - panelWidth - 4))
         let originY = menuBarBottom - panelHeight - 4
         setFrameOrigin(CGPoint(x: originX, y: originY))
+        alphaValue = 0
         orderFrontRegardless()
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.25
+            self.animator().alphaValue = 1
+        }
 
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
             guard let self else { return }
@@ -91,10 +98,24 @@ final class PopupPanel: NSPanel {
     }
 
     override func close() {
+        guard !isClosing else { return }
+        isClosing = true
         removeMonitors()
-        contentView = nil
-        super.close()
         onClose?()
+
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.25
+            self.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            self?.finalizeClose()
+        })
+    }
+
+    private func finalizeClose() {
+        contentView = nil
+        alphaValue = 1
+        isClosing = false
+        super.close()
     }
 
     private func removeMonitors() {
