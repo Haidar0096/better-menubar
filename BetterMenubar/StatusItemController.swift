@@ -6,65 +6,32 @@ final class StatusItemController {
     private let statusItem: NSStatusItem
     private let popupPanel: PopupPanel
     private let menuBarManager: MenuBarManager
-    private let permissionChecker: PermissionChecker
-    private var isExpanded = false
+    /// The clicks still to be answered, one after another. A click that arrives while the
+    /// one before it is being answered waits its turn; none is ever dropped.
+    private var clicks: Task<Void, Never>?
 
-    var windowID: CGWindowID? {
-        guard let window = statusItem.button?.window else { return nil }
-        let ourX = window.frame.origin.x
-        let ourWidth = window.frame.width
-        let items = MenuBarItem.getMenuBarItems(activeSpaceOnly: true)
-        return items.first(where: {
-            abs($0.frame.origin.x - ourX) < 2 && abs($0.frame.width - ourWidth) < 2
-        })?.windowID
-    }
-
-    init(permissionChecker: PermissionChecker) {
-        self.permissionChecker = permissionChecker
+    init() {
         popupPanel = PopupPanel()
         menuBarManager = MenuBarManager()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.autosaveName = "BetterMenubarControl"
         if let button = statusItem.button {
-            if let image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "BetterMenubar") {
-                button.image = image
-            } else {
-                button.title = "•••"
-            }
             button.target = self
             button.action = #selector(statusItemClicked)
             button.sendAction(on: [.leftMouseDown, .rightMouseUp])
         }
+        updateIcon()
 
-        popupPanel.onClose = { [weak self] in
-            self?.collapseDivider()
+        menuBarManager.onChange = { [weak self] in
+            self?.updateIcon()
         }
-
-        menuBarManager.setController(self)
+        // An app whose icons are wider than the room beside Apple's items is left out of
+        // the pages, since none of Apple's items ever steps aside; its name is shown instead.
+        menuBarManager.onLeftOut = { [weak self] names in
+            self?.showMessage("Too wide to fit beside Apple's icons: \(names.joined(separator: ", "))")
+        }
         menuBarManager.startPeriodicRefresh()
-    }
-
-    // MARK: - Divider Management (using "..." item itself)
-
-    private func expandDivider() {
-        statusItem.length = 10_000
-        isExpanded = true
-    }
-
-    private func collapseDivider() {
-        statusItem.length = NSStatusItem.variableLength
-        isExpanded = false
-    }
-
-    func temporarilyCollapseDivider() {
-        statusItem.length = NSStatusItem.variableLength
-    }
-
-    func restoreDivider() {
-        if isExpanded {
-            statusItem.length = 10_000
-        }
     }
 
     // MARK: - Actions
@@ -73,7 +40,7 @@ final class StatusItemController {
         guard let event = NSApp.currentEvent else { return }
         switch event.type {
         case .leftMouseDown:
-            togglePopup()
+            toggleBar()
         case .rightMouseUp:
             showContextMenu()
         default:
@@ -81,43 +48,53 @@ final class StatusItemController {
         }
     }
 
-    private func togglePopup() {
-        if popupPanel.isVisible {
-            hidePopup()
-        } else if isExpanded {
-            showPopup()
-        } else {
-            // Capture button position BEFORE expanding (expansion makes the window 10,000px wide)
-            let originalFrame = statusItem.button?.window?.frame
-            expandDivider()
-            Task {
-                try? await Task.sleep(for: .milliseconds(300))
-                self.showPopup(originalButtonFrame: originalFrame)
+    /// A click made by an experiment run from the command line, filmed from outside.
+    func clickForExperiment() {
+        menuBarManager.revertsWhenLeftAlone = false
+        toggleBar()
+    }
+
+    /// Shows the hidden items, pages through the ones that did not fit, and gives the bar
+    /// back after the last page.
+    private func toggleBar() {
+        popupPanel.close()
+        let earlier = clicks
+        clicks = Task { [weak self] in
+            await earlier?.value
+            guard let self else { return }
+            switch await self.menuBarManager.click() {
+            case .shown, .wentBack:
+                self.updateIcon()
+            case .tooWide:
+                // No page went up; the names were shown through `onLeftOut`.
+                break
+            case .nothingHidden:
+                self.showMessage("No hidden items")
+            case .unavailable:
+                self.showMessage("This macOS does not let BetterMenubar show hidden items")
+            case .notReady:
+                self.showMessage("The menu bar is still changing, try again")
             }
         }
     }
 
-    private func showPopup(originalButtonFrame: CGRect? = nil) {
-        menuBarManager.refreshItems()
-
-        guard let screen = statusItem.button?.window?.screen ?? NSScreen.main else { return }
-        let menuBarBottom = screen.frame.maxY - (screen.frame.height - screen.visibleFrame.height - screen.visibleFrame.origin.y)
-
-        var anchorX: CGFloat = screen.frame.midX
-        if let frame = originalButtonFrame {
-            anchorX = frame.midX
-        } else if let wid = windowID, let itemFrame = Bridging.getWindowFrame(for: wid) {
-            anchorX = itemFrame.midX
-        }
-
-        Task {
-            await menuBarManager.refreshImageCache()
-            popupPanel.show(with: menuBarManager, on: screen, anchorX: anchorX, menuBarBottom: menuBarBottom)
+    /// The icon says what a click will do: show hidden items, show the next ones, or go back.
+    private func updateIcon() {
+        let symbol = menuBarManager.isShowing
+            ? (menuBarManager.hasMorePages ? "chevron.left.2" : "xmark.circle.fill")
+            : "ellipsis"
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "BetterMenubar") {
+            statusItem.button?.image = image
+        } else {
+            statusItem.button?.title = "•••"
         }
     }
 
-    private func hidePopup() {
-        popupPanel.close()
+    private func showMessage(_ message: String) {
+        guard let screen = statusItem.button?.window?.screen ?? NSScreen.main else { return }
+        let menuBarBottom = screen.frame.maxY - (screen.frame.height - screen.visibleFrame.height - screen.visibleFrame.origin.y)
+        let anchorX = statusItem.button?.window?.frame.midX ?? screen.frame.midX
+        popupPanel.show(message: message, on: screen, anchorX: anchorX, menuBarBottom: menuBarBottom)
     }
 
     private func showContextMenu() {
@@ -153,34 +130,8 @@ final class StatusItemController {
     // MARK: - Lifecycle
 
     func teardown() {
+        clicks?.cancel()
+        menuBarManager.goBack()
         menuBarManager.stopPeriodicRefresh()
-    }
-
-    // MARK: - Auto-position
-
-    func moveToRightmostPosition() async {
-        var ourItem: MenuBarItem?
-        for _ in 0..<20 {
-            try? await Task.sleep(for: .milliseconds(200))
-            guard let wid = windowID else { continue }
-            ourItem = MenuBarItem(windowID: wid)
-            if ourItem != nil { break }
-        }
-
-        guard let ourItem else { return }
-
-        let allItems = MenuBarItem.getMenuBarItems(activeSpaceOnly: true)
-        let rightmostItem = allItems
-            .filter { $0.windowID != ourItem.windowID }
-            .max(by: { $0.frame.maxX < $1.frame.maxX })
-
-        guard let rightmostItem else { return }
-
-        if ourItem.frame.midX >= rightmostItem.frame.midX { return }
-
-        await menuBarManager.moveItem(ourItem, to: .rightOfItem(rightmostItem))
-
-        try? await Task.sleep(for: .milliseconds(200))
-        menuBarManager.refreshItems()
     }
 }

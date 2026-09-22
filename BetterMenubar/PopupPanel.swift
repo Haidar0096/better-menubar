@@ -28,11 +28,11 @@ final class PopupPanel: NSPanel {
         collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle, .moveToActiveSpace]
     }
 
-    func show(with manager: MenuBarManager, on screen: NSScreen, anchorX: CGFloat, menuBarBottom: CGFloat) {
+    func show(message: String, on screen: NSScreen, anchorX: CGFloat, menuBarBottom: CGFloat) {
         isClosing = false
         removeMonitors()
 
-        let hostingView = PopupHostingView(manager: manager)
+        let hostingView = PopupHostingView(message: message)
         let fitting = hostingView.fittingSize
 
         let isDark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
@@ -91,10 +91,17 @@ final class PopupPanel: NSPanel {
             object: nil, queue: .main
         ) { [weak self] _ in self?.close() }
 
+        // The menu bar reflowing (expanding, the recording indicator) posts this too, so
+        // only a real change of the screens counts.
+        let screenFrames = NSScreen.screens.map(\.frame)
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
-        ) { [weak self] _ in self?.close() }
+        ) { [weak self] _ in
+            if NSScreen.screens.map(\.frame) != screenFrames {
+                self?.close()
+            }
+        }
     }
 
     override func close() {
@@ -143,8 +150,8 @@ final class PopupPanel: NSPanel {
 private final class PopupHostingView: NSHostingView<PopupContentView> {
     override var safeAreaInsets: NSEdgeInsets { NSEdgeInsets() }
 
-    init(manager: MenuBarManager) {
-        super.init(rootView: PopupContentView(manager: manager))
+    init(message: String) {
+        super.init(rootView: PopupContentView(message: message))
     }
 
     @available(*, unavailable)
